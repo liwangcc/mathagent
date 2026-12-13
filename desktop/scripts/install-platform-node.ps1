@@ -133,7 +133,9 @@ $action = New-ScheduledTaskAction `
     -WorkingDirectory (Split-Path -Parent $SidecarPath)
 $triggers = @(
     # Start as soon as Windows starts when the interactive user token is
-    # available, and keep the logon trigger as a recovery path.
+    # available, and keep the logon trigger as a recovery path. There is
+    # deliberately no repeating trigger: the node is long-running and must
+    # start once per boot, not be relaunched on a timer.
     New-ScheduledTaskTrigger -AtStartup
     New-ScheduledTaskTrigger -AtLogOn -User $currentUser
 )
@@ -141,14 +143,16 @@ $principal = New-ScheduledTaskPrincipal `
     -UserId $currentUser `
     -LogonType Interactive `
     -RunLevel Limited
+# Restart-on-failure is capped at one retry per day. A rapid retry loop
+# (previously 999 attempts every minute) only burns CPU and hides crashes.
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -MultipleInstances IgnoreNew `
-    -RestartCount 999 `
-    -RestartInterval ([TimeSpan]::FromMinutes(1))
+    -RestartCount 1 `
+    -RestartInterval ([TimeSpan]::FromHours(24))
 $task = New-ScheduledTask `
     -Action $action `
     -Trigger $triggers `

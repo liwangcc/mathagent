@@ -37,7 +37,7 @@ test('platform node reuses sidecar capacity and handoff lifecycle', async () => 
   assert.match(runtime, /"credential_rejected"/)
 })
 
-test('platform node scheduled task restarts and never carries token in arguments', async () => {
+test('platform node scheduled task starts once per boot without restart loops and never carries token in arguments', async () => {
   const install = await readDesktopFile('scripts/install-platform-node.ps1')
   const uninstall = await readDesktopFile('scripts/uninstall-platform-node.ps1')
   const status = await readDesktopFile('scripts/platform-node-status.ps1')
@@ -51,9 +51,12 @@ test('platform node scheduled task restarts and never carries token in arguments
   assert.match(install, /\$processStarted = \$false/)
   assert.match(install, /\$processStarted -and -not \$process\.HasExited/)
   assert.match(install, /New-ScheduledTaskTrigger -AtLogOn/)
+  assert.match(install, /New-ScheduledTaskTrigger -AtStartup/)
   assert.match(install, /-LogonType Interactive/)
-  assert.match(install, /-RestartCount 999/)
-  assert.match(install, /-RestartInterval \(\[TimeSpan\]::FromMinutes\(1\)\)/)
+  assert.match(install, /-RestartCount 1\b/)
+  assert.match(install, /-RestartInterval \(\[TimeSpan\]::FromHours\(24\)\)/)
+  assert.doesNotMatch(install, /-RestartCount [2-9]/)
+  assert.doesNotMatch(install, /Repetition/)
   assert.match(install, /-MultipleInstances IgnoreNew/)
   assert.match(install, /--platform-node --resource-mode \$ResourceMode/)
   assert.doesNotMatch(install, /-Argument[^\n]*(?:NodeToken|NodeId|ApiOrigin)/)
