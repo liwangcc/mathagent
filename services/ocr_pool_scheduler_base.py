@@ -18,9 +18,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
+
+logger = logging.getLogger(__name__)
+_BACKGROUND_RELEASE_TASKS: set[asyncio.Task[None]] = set()
 
 
 ResponseValidator = Callable[[str], Any]
@@ -176,8 +180,10 @@ class PoolPermit:
         self.global_first_attempt = global_first_attempt
         self._released = False
         self._release_lock = asyncio.Lock()
+        self._release_task: asyncio.Task[None] | None = None
+        self._detached_release_tasks: set[asyncio.Task[None]] = set()
 
-    async def release(self) -> None:
+    async def _release_locked(self) -> None:
         async with self._release_lock:
             if self._released:
                 return
@@ -197,3 +203,37 @@ class PoolPermit:
                 else:
                     self._released = True
                     return
+
+    async def release(self) -> None:
+        if self._released:
+            return
+        task = self._release_task
+        if task is None or (task.done() and not self._released):
+            task = asyncio.create_task(self._release_locked())
+            self._release_task = task
+            _BACKGROUND_RELEASE_TASKS.add(task)
+            task.add_done_callback(_BACKGROUND_RELEASE_TASKS.discard)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Keep the in-flight coordinator release alive even if the caller is
+            # cancelled mid-cleanup, and consume any terminal error so a detached
+            # task never leaks an unhandled task exception.
+            if task not in self._detached_release_tasks:
+                self._detached_release_tasks.add(task)
+
+                def _finish_detached(done_task: asyncio.Task[None]) -> None:
+                    self._detached_release_tasks.discard(done_task)
+                    if done_task.cancelled():
+                        return
+                    exc = done_task.exception()
+                    if exc is not None:
+                        logger.warning(
+                            "Background OCR permit release failed pool=%s lease=%s: %s",
+                            self.pool_name,
+                            self.lease_id,
+                            exc,
+                        )
+
+                task.add_done_callback(_finish_detached)
+            raise

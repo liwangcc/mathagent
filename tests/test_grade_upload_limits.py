@@ -164,3 +164,58 @@ def test_template_cpu_work_uses_the_shared_bounded_gate(monkeypatch):
     assert results == [0, 1, 2]
     assert max_active == 1
     assert all(thread_id != event_loop_thread for thread_id in worker_threads)
+
+
+def test_template_import_save_respects_max_template_pages_above_max_upload_files(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from routers import grade_template_import_form
+
+    monkeypatch.setattr(grade_uploads, "MAX_UPLOAD_FILES", 2)
+    monkeypatch.setattr(grade_uploads, "validate_upload_path", _safe_validation)
+    monkeypatch.setattr(grade_template_import_form, "MAX_TEMPLATE_PAGES", 4)
+
+    template_dir = tmp_path / "tpl_session"
+    template_dir.mkdir()
+    sess = SimpleNamespace(template_id="tpl-1", template_dir=str(template_dir))
+    files = [_Upload(f"page-{i}.png", f"img-{i}".encode()) for i in range(3)]
+    canonical_files = [
+        _Upload(f"canon-{i}.png", f"can-{i}".encode()) for i in range(3)
+    ]
+    form = grade_template_import_form._TemplateImportForm(
+        template_mode="marked",
+        column_mode="double",
+        category="daily",
+        exam_name="",
+        page_roles=["answer_page"] * 3,
+        page_labels=[""] * 3,
+        canonical_metadata=[{"page": i} for i in range(3)],
+    )
+
+    imported = asyncio.run(
+        grade_template_import_form._save_template_import(
+            sess,
+            teacher_id=1,
+            form=form,
+            files=files,
+            canonical_files=canonical_files,
+            deadline_s=60.0,
+        )
+    )
+
+    assert template_dir.is_dir()
+    assert len(imported.paths) == 3
+    assert imported.canonical_inputs is not None
+    assert len(imported.canonical_inputs) == 3
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            grade_uploads._save_batch_uploads(
+                [_Upload(f"extra-{i}.png", b"x") for i in range(5)],
+                str(tmp_path / "over"),
+                max_files=4,
+            )
+        )
+    assert exc_info.value.status_code == 413
+    assert "4" in str(exc_info.value.detail)

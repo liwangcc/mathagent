@@ -27,25 +27,30 @@ DB_PATH = os.path.join(DATA_DIR, "ip_failures.db")
 def _init_db():
     """初始化数据库表（仅执行一次）。"""
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS ip_failures (
-            ip TEXT PRIMARY KEY,
-            attempts INTEGER DEFAULT 0,
-            locked_until REAL,
-            banned INTEGER DEFAULT 0
-        )
-    """)
-    conn.commit()
-    conn.close()
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    try:
+        conn.execute("PRAGMA busy_timeout=3000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS ip_failures (
+                ip TEXT PRIMARY KEY,
+                attempts INTEGER DEFAULT 0,
+                locked_until REAL,
+                banned INTEGER DEFAULT 0
+            )
+        """)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 @contextmanager
 def _get_conn():
     """SQLite连接上下文管理器，自动提交/回滚/关闭。"""
     conn = sqlite3.connect(DB_PATH, timeout=5)
-    conn.execute("PRAGMA busy_timeout=3000")
     try:
+        conn.execute("PRAGMA busy_timeout=3000")
+        conn.execute("PRAGMA journal_mode=WAL")
         yield conn
         conn.commit()
     except Exception:

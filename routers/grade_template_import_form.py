@@ -227,13 +227,18 @@ async def _save_template_import(
     candidate_dir = os.path.join(sess.template_dir, "_submitted_canonical")
     canonical_inputs = None
     try:
-        saved_uploads = await _save_batch_uploads(files, sess.template_dir)
+        saved_uploads = await _save_batch_uploads(
+            files,
+            sess.template_dir,
+            max_files=MAX_TEMPLATE_PAGES,
+        )
         deadline_at = _template_import_clock() + deadline_s
         if form.canonical_metadata is not None:
             os.makedirs(candidate_dir, exist_ok=True)
             saved_candidates = await _save_batch_uploads(
                 canonical_files,
                 candidate_dir,
+                max_files=MAX_TEMPLATE_PAGES,
                 total_byte_budget=(
                     MAX_UPLOAD_TOTAL_SIZE
                     - sum(os.path.getsize(path) for _, path in saved_uploads)

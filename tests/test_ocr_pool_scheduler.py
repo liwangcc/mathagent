@@ -2426,3 +2426,103 @@ def test_full_hk_share_does_not_serialize_batch_behind_a_health_probe():
         assert await asyncio.gather(first, second) == ["hk", "hk"]
 
     asyncio.run(run())
+
+
+def test_permit_release_completes_when_caller_is_cancelled_mid_release():
+    from services.ocr_pool_scheduler import PoolPermit
+
+    class SlowFlakyCoordinator:
+        def __init__(self):
+            self.calls = 0
+            self.entered = asyncio.Event()
+            self.allow_finish = asyncio.Event()
+            self.completed = asyncio.Event()
+
+        async def release(self, _permit):
+            self.calls += 1
+            if self.calls == 1:
+                self.entered.set()
+                await self.allow_finish.wait()
+                raise RuntimeError("transient redis blip")
+            self.completed.set()
+
+    async def run():
+        coordinator = SlowFlakyCoordinator()
+        permit = PoolPermit(
+            coordinator,
+            pool_name="hk",
+            lease_id="lease-cancel-shield",
+            borrowed=False,
+        )
+
+        caller = asyncio.create_task(permit.release())
+        await asyncio.wait_for(coordinator.entered.wait(), timeout=0.5)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+        # Even though the caller was cancelled mid-release, the shielded release
+        # task stays alive, retries the transient failure, and marks the permit
+        # released instead of leaking the lease until Redis TTL expiry.
+        coordinator.allow_finish.set()
+        await asyncio.wait_for(coordinator.completed.wait(), timeout=1.0)
+        if permit._release_task is not None:
+            await asyncio.wait_for(permit._release_task, timeout=0.5)
+        assert permit._released is True
+        assert coordinator.calls == 2
+
+        # A subsequent release is a no-op once the background release completed.
+        await permit.release()
+        assert coordinator.calls == 2
+
+    asyncio.run(run())
+
+
+def test_cancelled_permit_release_consumes_terminal_background_error():
+    from services.ocr_pool_scheduler import PoolPermit
+
+    class AlwaysFailingCoordinator:
+        def __init__(self):
+            self.calls = 0
+            self.entered = asyncio.Event()
+            self.allow_fail = asyncio.Event()
+
+        async def release(self, _permit):
+            self.calls += 1
+            if self.calls == 1:
+                self.entered.set()
+                await self.allow_fail.wait()
+            raise RuntimeError("redis down")
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        unhandled = []
+        previous_handler = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: unhandled.append(ctx))
+        try:
+            coordinator = AlwaysFailingCoordinator()
+            permit = PoolPermit(
+                coordinator,
+                pool_name="hk",
+                lease_id="lease-cancel-fail",
+                borrowed=False,
+            )
+            caller = asyncio.create_task(permit.release())
+            await asyncio.wait_for(coordinator.entered.wait(), timeout=0.5)
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+
+            coordinator.allow_fail.set()
+            assert permit._release_task is not None
+            await asyncio.wait({permit._release_task}, timeout=2.0)
+            # Let done callbacks run and verify no unhandled task exception leaks.
+            await asyncio.sleep(0)
+            assert permit._release_task.done()
+            assert permit._released is False
+            assert coordinator.calls == 3
+            assert unhandled == []
+        finally:
+            loop.set_exception_handler(previous_handler)
+
+    asyncio.run(run())

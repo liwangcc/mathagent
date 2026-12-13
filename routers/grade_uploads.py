@@ -93,6 +93,7 @@ async def _save_batch_uploads(
     files: list[UploadFile],
     destination_dir: str,
     *,
+    max_files: int | None = None,
     total_byte_budget: int | None = None,
     require_client_ocr_ready: bool = False,
     capture_sha256: bool = False,
@@ -104,10 +105,11 @@ async def _save_batch_uploads(
     nginx's request cap or client-side validation.  Any rejected batch removes
     all files already written for that request.
     """
-    if len(files) > MAX_UPLOAD_FILES:
+    file_limit = MAX_UPLOAD_FILES if max_files is None else max_files
+    if len(files) > file_limit:
         raise HTTPException(
             413,
-            detail=f"单次最多上传 {MAX_UPLOAD_FILES} 个文件",
+            detail=f"单次最多上传 {file_limit} 个文件",
         )
 
     if total_byte_budget is None:
